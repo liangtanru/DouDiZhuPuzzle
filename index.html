@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-TW" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>鬥地主極小極大解算器 (WebAssembly 進度條版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { mono: ['"Fira Code"', 'Consolas', 'monospace'] },
+                    colors: { gray: { 850: '#1f2937', 900: '#111827', 950: '#030712' } }
+                }
+            }
+        }
+    </script>
+    <style>
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #111827; }
+        ::-webkit-scrollbar-thumb { background: #374151; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #4b5563; }
+        .card-input { letter-spacing: 0.1em; }
+    </style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen font-sans selection:bg-emerald-500 selection:text-white">
+
+    <div class="max-w-7xl mx-auto p-4 sm:p-6 flex flex-col gap-6">
+        
+        <header class="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-gray-800 pb-4 gap-4">
+            <div>
+                <h1 class="text-2xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-cyan-400">
+                    <i class="fa-solid fa-microchip mr-2 text-emerald-400"></i>鬥地主殘局極小極大解算器
+                </h1>
+                <p class="text-gray-400 text-sm mt-1">Alpha-Beta Pruning Engine Powered by C++ & WebAssembly</p>
+            </div>
+            <div class="flex gap-2">
+                <span id="wasm-status" class="px-3 py-1 bg-yellow-900/30 text-yellow-400 border border-yellow-700/50 rounded-full text-xs font-mono flex items-center transition-colors duration-500">
+                    <i class="fa-solid fa-spinner fa-spin mr-2"></i> 載入 Wasm 模組中...
+                </span>
+            </div>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            
+            <div class="lg:col-span-5 flex flex-col gap-6">
+                
+                <div class="bg-gray-900 rounded-xl border border-gray-800 p-5 shadow-lg relative overflow-hidden">
+                    <div class="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-500 to-cyan-500"></div>
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-lg font-semibold flex items-center"><i class="fa-solid fa-sliders text-emerald-400 mr-2"></i> 當前對局狀態</h2>
+                        <div class="flex gap-2">
+                            <button onclick="clearCache()" class="text-xs bg-rose-900/50 hover:bg-rose-800 text-rose-300 px-3 py-1 rounded border border-rose-800/50 transition-colors">
+                                <i class="fa-solid fa-broom mr-1"></i> 清空暫存
+                            </button>
+                            <button id="btn-undo" onclick="undoMove()" disabled class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-300 px-3 py-1 rounded border border-gray-700 transition-colors opacity-50 cursor-not-allowed">
+                                <i class="fa-solid fa-rotate-left mr-1"></i> Undo
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div class="space-y-4">
+                        <div>
+                            <div class="flex rounded-md shadow-sm" role="group">
+                                <button type="button" onclick="setMode(2)" id="btn-mode-2" class="flex-1 px-4 py-2 text-sm font-medium rounded-l-lg bg-emerald-600 text-white border border-emerald-600 hover:bg-emerald-500 transition-colors">2 人 (嚴格零和)</button>
+                                <button type="button" onclick="setMode(3)" id="btn-mode-3" class="flex-1 px-4 py-2 text-sm font-medium rounded-r-lg bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700 transition-colors">3 人 (保守聯盟)</button>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-400 mb-1">我方手牌</label>
+                            <input type="text" id="my-cards" oninput="this.value = normalizeCards(this.value)" class="card-input w-full bg-gray-950 border border-gray-700 rounded-lg px-4 py-2 text-emerald-400 font-mono focus:outline-none focus:border-cyan-500" value="3456789TJQKA2wW">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-400 mb-1">對手 1 手牌</label>
+                            <input type="text" id="opp1-cards" oninput="this.value = normalizeCards(this.value)" class="card-input w-full bg-gray-950 border border-gray-700 rounded-lg px-4 py-2 text-rose-400 font-mono focus:outline-none focus:border-cyan-500" value="334455">
+                        </div>
+                        <div id="opp2-container" class="hidden">
+                            <label class="block text-sm font-medium text-gray-400 mb-1">對手 2 手牌</label>
+                            <input type="text" id="opp2-cards" oninput="this.value = normalizeCards(this.value)" class="card-input w-full bg-gray-950 border border-gray-700 rounded-lg px-4 py-2 text-amber-400 font-mono focus:outline-none focus:border-cyan-500" placeholder="3 人模式啟用">
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-400 mb-1">當前輪到</label>
+                                <select id="turn-select" class="w-full bg-gray-950 border border-gray-700 rounded-lg px-3 py-2 text-gray-200 focus:outline-none focus:border-cyan-500">
+                                    <option value="0">我方</option>
+                                    <option value="1">對手 1</option>
+                                    <option value="2" class="hidden opp2-option">對手 2</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-400 mb-1">上一手持有人</label>
+                                <select id="last-player-select" class="w-full bg-gray-950 border border-gray-700 rounded-lg px-3 py-2 text-gray-200 focus:outline-none focus:border-cyan-500">
+                                    <option value="1">對手 1</option>
+                                    <option value="0">我方</option>
+                                    <option value="2" class="hidden opp2-option">對手 2</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-400 mb-1">場上上一手牌面</label>
+                            <input type="text" id="last-move" oninput="this.value = normalizeCards(this.value)" class="card-input w-full bg-gray-950 border border-gray-700 rounded-lg px-3 py-2 text-gray-200 font-mono focus:outline-none focus:border-cyan-500" placeholder="留空代表新一輪領出">
+                        </div>
+
+                        <button onclick="triggerAnalysis()" id="btn-analyze" disabled class="w-full mt-2 bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-bold py-3 px-4 rounded-lg shadow-lg transform transition active:scale-95 flex justify-center items-center opacity-50 cursor-not-allowed">
+                            <i class="fa-solid fa-play mr-2"></i> 開始動態求解 (即時進度)
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右側結果面板 -->
+            <div class="lg:col-span-7 flex flex-col gap-6">
+                
+                <div class="bg-gray-900 rounded-xl border border-gray-800 p-5 shadow-lg min-h-[160px] flex flex-col justify-center">
+                    
+                    <div id="status-idle" class="text-center text-gray-500">
+                        <i class="fa-solid fa-satellite-dish text-4xl mb-3 opacity-50"></i>
+                        <p>輸入邊界條件後，點擊開始搜索。</p>
+                        <p class="text-xs mt-2 text-gray-600">記憶體內已有跨回合快取，計算將愈來愈快</p>
+                    </div>
+
+                    <!-- 即時進度條區塊 -->
+                    <div id="status-running" class="hidden flex-col w-full">
+                        <div class="flex justify-between text-sm mb-2">
+                            <span class="text-cyan-400 font-medium" id="progress-text">準備列舉狀態...</span>
+                            <span class="text-gray-400 font-mono">時間流逝: <span id="time-elapsed">0.0</span> s</span>
+                        </div>
+                        <div class="w-full bg-gray-800 rounded-full h-2 mb-3 overflow-hidden shadow-inner">
+                            <div id="progress-bar-fill" class="bg-cyan-500 h-2 rounded-full transition-all duration-300 ease-out" style="width: 0%"></div>
+                        </div>
+                        
+                        <!-- 詳細日誌展開區 -->
+                        <details class="w-full bg-gray-950 rounded-lg border border-gray-800 p-2 outline-none group" open>
+                            <summary class="cursor-pointer text-xs text-emerald-500 font-semibold outline-none flex items-center select-none">
+                                <i class="fa-solid fa-chevron-right mr-2 transition-transform group-open:rotate-90"></i>詳細分析紀錄 (點擊收合)
+                            </summary>
+                            <div id="progress-log" class="mt-3 text-xs font-mono text-gray-400 max-h-32 overflow-y-auto space-y-1.5 pl-2">
+                                <!-- 日誌插入位置 -->
+                            </div>
+                        </details>
+                    </div>
+
+                    <!-- 計算完成摘要 -->
+                    <div id="status-done" class="hidden">
+                        <div class="flex justify-between items-start mb-2">
+                            <h3 class="text-sm text-gray-400">計算結果摘要：</h3>
+                            <div class="text-xs text-gray-500 font-mono bg-gray-950 px-2 py-1 rounded border border-gray-800">
+                                本次評估節點: <span id="res-nodes" class="text-gray-300">0</span> | 耗時: <span id="res-time" class="text-cyan-400">0</span> ms
+                            </div>
+                        </div>
+                        <div class="text-2xl font-bold font-mono text-emerald-400 mb-2 flex items-center">
+                            <i class="fa-solid fa-caret-right mr-2"></i>
+                            <span id="best-action" class="text-white bg-gray-800 px-3 py-1 rounded shadow-inner">尚未分析</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 動作按鈕區塊 -->
+                <div class="bg-gray-900 rounded-xl border border-gray-800 flex-1 p-5 shadow-lg flex flex-col">
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="font-semibold text-gray-200"><i class="fa-solid fa-hand-pointer text-cyan-400 mr-2"></i> 合法出牌策略 (點擊直接出牌)</h2>
+                        <span class="text-xs text-gray-500 font-mono" id="action-count">共 0 個動作</span>
+                    </div>
+                    
+                    <div id="action-buttons-container" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                        <div class="col-span-full py-8 text-center text-gray-600 italic border border-dashed border-gray-700 rounded-lg">
+                            尚未進行運算，無合法動作按鈕。
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- 載入 Emscripten 編譯出的 Wasm 橋接層 JS -->
+    <script src="solver.js"></script>
+
+    <script>
+        const kindMap = {
+            "Single": "單張", "Pair": "對子", "Triple": "三張",
+            "TripleSingle": "三帶一", "TriplePair": "三帶二",
+            "Straight": "順子", "PairStraight": "連對",
+            "Airplane": "飛機", "AirplaneSingle": "飛機帶單", "AirplanePair": "飛機帶對",
+            "Bomb": "炸彈", "Rocket": "王炸",
+            "QuadSingle": "四帶二單", "QuadPair": "四帶兩對", "Unknown": "未知"
+        };
+
+        let currentMode = 2;
+        let historyStack = [];
+
+        function normalizeCards(str) {
+            if (!str) return "";
+            let s = str.replace(/10/g, 'T').replace(/0/g, 'T').replace(/1/g, 'A');
+            return s.split('').map(c => c === 'w' ? 'w' : c.toUpperCase()).join('');
+        }
+
+        var Module = Module || {};
+        Module.onRuntimeInitialized = function() {
+            const statusBadge = document.getElementById('wasm-status');
+            statusBadge.className = "px-3 py-1 bg-emerald-900/30 text-emerald-400 border border-emerald-700/50 rounded-full text-xs font-mono flex items-center transition-colors duration-500";
+            statusBadge.innerHTML = '<i class="fa-solid fa-check-circle mr-1"></i> Wasm 引擎已上線';
+            document.getElementById('btn-analyze').disabled = false;
+            document.getElementById('btn-analyze').classList.remove('opacity-50', 'cursor-not-allowed');
+        };
+
+        function clearCache() {
+            if(Module.clear_cache_wasm) {
+                Module.clear_cache_wasm();
+                alert("已清除 C++ 記憶體中的快取狀態。");
+            }
+        }
+
+        function setMode(mode) {
+            currentMode = mode;
+            if(mode === 2) {
+                document.getElementById('btn-mode-2').className = "flex-1 px-4 py-2 text-sm font-medium rounded-l-lg bg-emerald-600 text-white border border-emerald-600 hover:bg-emerald-500 transition-colors";
+                document.getElementById('btn-mode-3').className = "flex-1 px-4 py-2 text-sm font-medium rounded-r-lg bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700 transition-colors";
+                document.getElementById('opp2-container').classList.add('hidden');
+            } else {
+                document.getElementById('btn-mode-3').className = "flex-1 px-4 py-2 text-sm font-medium rounded-r-lg bg-emerald-600 text-white border border-emerald-600 hover:bg-emerald-500 transition-colors";
+                document.getElementById('btn-mode-2').className = "flex-1 px-4 py-2 text-sm font-medium rounded-l-lg bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700 transition-colors";
+                document.getElementById('opp2-container').classList.remove('hidden');
+            }
+            historyStack = [];
+            updateUndoButton();
+        }
+
+        function removeCards(handStr, playStr) {
+            let hand = normalizeCards(handStr).split('');
+            let play = normalizeCards(playStr).split('');
+            for(let c of play) {
+                let idx = hand.indexOf(c);
+                if(idx !== -1) hand.splice(idx, 1);
+            }
+            return hand.join('');
+        }
+
+        function saveState() {
+            historyStack.push({
+                my: document.getElementById('my-cards').value,
+                opp1: document.getElementById('opp1-cards').value,
+                opp2: document.getElementById('opp2-cards').value,
+                turn: document.getElementById('turn-select').value,
+                lastMove: document.getElementById('last-move').value,
+                lastPlayer: document.getElementById('last-player-select').value
+            });
+            updateUndoButton();
+        }
+
+        function updateUndoButton() {
+            const btn = document.getElementById('btn-undo');
+            if (historyStack.length > 0) {
+                btn.disabled = false;
+                btn.classList.remove('opacity-50', 'cursor-not-allowed');
+            } else {
+                btn.disabled = true;
+                btn.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+        }
+
+        function undoMove() {
+            if (historyStack.length === 0) return;
+            let state = historyStack.pop();
+            document.getElementById('my-cards').value = state.my;
+            document.getElementById('opp1-cards').value = state.opp1;
+            document.getElementById('opp2-cards').value = state.opp2;
+            document.getElementById('turn-select').value = state.turn;
+            document.getElementById('last-move').value = state.lastMove;
+            document.getElementById('last-player-select').value = state.lastPlayer;
+            updateUndoButton();
+            triggerAnalysis();
+        }
+
+        function applyActionAndNext(actionCards) {
+            saveState();
+            let turn = parseInt(document.getElementById('turn-select').value);
+            let mode = currentMode;
+            
+            if (actionCards !== "PASS" && actionCards !== "") {
+                let inputIds = ['my-cards', 'opp1-cards', 'opp2-cards'];
+                let currentInput = document.getElementById(inputIds[turn]);
+                currentInput.value = removeCards(currentInput.value, actionCards);
+                document.getElementById('last-move').value = actionCards;
+                document.getElementById('last-player-select').value = turn;
+            } else {
+                let nextTurn = (turn + 1) % mode;
+                let lastPlayer = parseInt(document.getElementById('last-player-select').value);
+                if (nextTurn === lastPlayer) document.getElementById('last-move').value = ""; 
+            }
+            document.getElementById('turn-select').value = (turn + 1) % mode;
+            triggerAnalysis();
+        }
+
+        // 大升級：非同步迴圈推進，讓進度條完美運作
+        async function triggerAnalysis() {
+            const params = {
+                mode: currentMode,
+                my: document.getElementById('my-cards').value.trim(),
+                opp1: document.getElementById('opp1-cards').value.trim(),
+                opp2: document.getElementById('opp2-cards').value.trim(),
+                turn: parseInt(document.getElementById('turn-select').value),
+                lastPlayer: parseInt(document.getElementById('last-player-select').value),
+                lastCards: document.getElementById('last-move').value.trim()
+            };
+
+            let inputs = [params.my, params.opp1, params.opp2];
+            for (let i = 0; i < params.mode; i++) {
+                if (inputs[i].length === 0) {
+                    let winnerName = ["我方", "對手 1", "對手 2"][i];
+                    alert(`對局結束！【${winnerName}】的牌已經出完。`);
+                    return;
+                }
+            }
+
+            // 切換至運行中畫面
+            document.getElementById('status-idle').classList.add('hidden');
+            document.getElementById('status-done').classList.add('hidden');
+            document.getElementById('status-running').classList.remove('hidden');
+            document.getElementById('status-running').classList.add('flex');
+            document.getElementById('btn-analyze').disabled = true;
+
+            const logContainer = document.getElementById('progress-log');
+            logContainer.innerHTML = ''; 
+
+            let timer = 0;
+            document.getElementById('time-elapsed').innerText = "0.0";
+            const timeInterval = setInterval(() => {
+                timer += 0.1;
+                document.getElementById('time-elapsed').innerText = timer.toFixed(1);
+            }, 100);
+
+            try {
+                // 1. 呼叫 C++ 先取得「所有合法候選動作」
+                const rawCands = Module.get_candidates_wasm(
+                    params.mode, params.my, params.opp1, params.opp2, 
+                    params.turn, params.lastCards, params.lastPlayer
+                );
+
+                if (rawCands.error) {
+                    alert(rawCands.error);
+                    return;
+                }
+
+                // 將 Emscripten array 轉為一般 JS 陣列
+                let len = rawCands.length;
+                let cands = [];
+                for(let i=0; i<len; i++) cands.push({kind: rawCands[i].kind, cards: rawCands[i].cards});
+                
+                let results = [];
+                let totalNodes = 0;
+
+                // 2. JS 開始進行非同步迴圈，把每個候選動作丟給 C++ 單獨評估
+                for (let i = 0; i < len; i++) {
+                    let cand = cands[i];
+                    let displayStr = cand.kind === "PASS" ? "PASS" : `${kindMap[cand.kind]} ${cand.cards}`;
+                    
+                    // 更新進度條 UI
+                    document.getElementById('progress-text').innerText = `(${i+1}/${len}) 正在分析: ${displayStr}...`;
+                    document.getElementById('progress-bar-fill').style.width = `${((i)/len)*100}%`;
+                    
+                    // 更新日誌 UI
+                    let logEntry = document.createElement('div');
+                    logEntry.innerText = `[${i+1}/${len}] 送出評估 -> ${displayStr} ...`;
+                    logContainer.appendChild(logEntry);
+                    logContainer.scrollTop = logContainer.scrollHeight;
+
+                    // ★ 關鍵點：在這裡強制暫停 0 毫秒，將控制權還給瀏覽器，讓上述的 UI 變動渲染到螢幕上！
+                    await new Promise(r => setTimeout(r, 0));
+
+                    // 呼叫 C++ 進行極小極大深入計算
+                    let eval_res = Module.eval_action_wasm(
+                        params.mode, params.my, params.opp1, params.opp2, 
+                        params.turn, params.lastCards, params.lastPlayer, cand.cards
+                    );
+                    
+                    cand.is_win = eval_res.is_win;
+                    cand.plies = eval_res.plies;
+                    totalNodes += eval_res.nodes;
+
+                    // 寫入運算結果日誌
+                    let verdictStr = eval_res.is_win ? `WIN  (深度 ${eval_res.plies})` : `LOSE (深度 ${eval_res.plies})`;
+                    logEntry.innerHTML = `<span class="text-gray-500">[${i+1}/${len}]</span> 評估結果 <span class="text-white">${displayStr}</span> <i class="fa-solid fa-arrow-right mx-1 text-gray-600"></i> <span class="${eval_res.is_win ? 'text-emerald-400' : 'text-rose-400'}">${verdictStr}</span> <span class="text-gray-600 ml-2">(${eval_res.nodes.toLocaleString()} nodes)</span>`;
+                    
+                    results.push(cand);
+                }
+
+                // 跑完迴圈，進度條填滿
+                document.getElementById('progress-bar-fill').style.width = `100%`;
+
+                // 排序結果 (贏的在上面，贏的話追求步數短，輸的話追求步數長)
+                results.sort((a, b) => {
+                    if (a.is_win !== b.is_win) return a.is_win ? -1 : 1;
+                    if (a.is_win) return a.plies - b.plies;
+                    return b.plies - a.plies;
+                });
+
+                // 3. 渲染最後的畫面
+                renderActionButtons({ nodes_evaluated: totalNodes, time_ms: timer * 1000, moves: results });
+
+            } catch (err) {
+                console.error("C++ Wasm Engine Error:", err);
+                alert("引擎運算崩潰。");
+            } finally {
+                clearInterval(timeInterval);
+                document.getElementById('status-running').classList.add('hidden');
+                document.getElementById('status-running').classList.remove('flex');
+                document.getElementById('status-done').classList.remove('hidden');
+                document.getElementById('btn-analyze').disabled = false;
+            }
+        }
+
+        function renderActionButtons(result) {
+            document.getElementById('res-nodes').innerText = result.nodes_evaluated.toLocaleString();
+            document.getElementById('res-time').innerText = result.time_ms.toFixed(1);
+            
+            const container = document.getElementById('action-buttons-container');
+            container.innerHTML = ''; 
+            
+            if (result.moves && result.moves.length > 0) {
+                document.getElementById('action-count').innerText = `共 ${result.moves.length} 個合法動作`;
+                
+                const best = result.moves[0];
+                const actionDisplay = best.kind === "PASS" ? "PASS" : `${kindMap[best.kind]} <span class="text-white">${best.cards}</span>`;
+                const verdictClass = best.is_win ? "bg-emerald-900/60 text-emerald-300" : "bg-rose-900/60 text-rose-300";
+                const verdictText = best.is_win ? "WIN" : "LOSE";
+                
+                document.getElementById('best-action').innerHTML = `
+                    ${actionDisplay} 
+                    <span class="ml-3 px-2 py-0.5 text-xs font-bold rounded ${verdictClass}">${verdictText} in ${best.plies} plies</span>
+                `;
+
+                result.moves.forEach((m, idx) => {
+                    const btn = document.createElement('button');
+                    const borderColor = m.is_win ? "border-emerald-600/50 hover:border-emerald-400" : "border-rose-800/50 hover:border-rose-500";
+                    const badgeColor = m.is_win ? "bg-emerald-900 text-emerald-400" : "bg-rose-900 text-rose-400";
+                    const badgeText = m.is_win ? "WIN" : "LOSE";
+                    const actionName = m.kind === "PASS" ? "過牌 PASS" : kindMap[m.kind];
+                    const cardsText = m.kind === "PASS" ? "" : m.cards;
+                    const displayCards = m.is_win ? `<span class="text-emerald-300">${cardsText}</span>` : `<span class="text-rose-300">${cardsText}</span>`;
+
+                    btn.className = `flex flex-col items-start p-3 bg-gray-800 hover:bg-gray-700 border ${borderColor} rounded-lg shadow-sm transition-all text-left relative overflow-hidden transform hover:-translate-y-0.5`;
+                    btn.onclick = () => applyActionAndNext(m.kind === "PASS" ? "PASS" : m.cards);
+
+                    btn.innerHTML = `
+                        <div class="text-xs text-gray-400 mb-1 font-sans">選項 #${idx + 1} · 深度 ${m.plies}</div>
+                        <div class="text-lg font-mono font-bold text-gray-200">${actionName} ${displayCards}</div>
+                        <div class="absolute top-0 right-0 px-2 py-1 ${badgeColor} text-[10px] font-bold rounded-bl-lg tracking-wider">${badgeText}</div>
+                    `;
+                    container.appendChild(btn);
+                });
+
+            } else {
+                document.getElementById('action-count').innerText = `共 0 個動作`;
+                document.getElementById('best-action').innerText = "無合法動作可出";
+                container.innerHTML = `<div class="col-span-full py-8 text-center text-gray-500 italic bg-gray-800/50 rounded-lg border border-gray-700">當前局面無任何合法動作。</div>`;
+            }
+        }
+    </script>
+</body>
+</html>
